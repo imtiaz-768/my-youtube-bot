@@ -30,6 +30,13 @@ jobs:
           name: generated-short-${{ inputs.slot }}
           path: short_${{ inputs.slot }}.mp4
       - run: |
+      - name: Install FFmpeg
+        timeout-minutes: 2
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core || {
+            sudo apt-get update -o Acquire::Retries=1 -o Acquire::http::Timeout=15 &&
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+          }
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add history.json
