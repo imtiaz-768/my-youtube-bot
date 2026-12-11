@@ -61,7 +61,7 @@ Return ONLY valid JSON with keys:
 - "queries": list of 3 short 1-2 word video search keywords
 """
     res = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=prompt,
         config={"response_mime_type": "application/json"},
     )
