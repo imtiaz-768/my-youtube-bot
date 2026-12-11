@@ -1,0 +1,79 @@
+name: Daily 6 Shorts Auto-Upload
+
+on:
+  schedule:
+    - cron: "0 2 * * *"   # Slot 0 (08:00 Asia/Dhaka) -> Mystery/Space
+    - cron: "0 6 * * *"   # Slot 1 (12:00 Asia/Dhaka) -> Kids
+    - cron: "0 10 * * *"  # Slot 2 (16:00 Asia/Dhaka) -> Mystery/Space
+    - cron: "0 14 * * *"  # Slot 3 (20:00 Asia/Dhaka) -> Kids
+    - cron: "0 18 * * *"  # Slot 4 (00:00 Asia/Dhaka) -> Mystery/Space
+    - cron: "0 22 * * *"  # Slot 5 (04:00 Asia/Dhaka) -> Kids
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "0..5 (even = Mystery/Space, odd = Kids)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: write
+
+jobs:
+  generate_and_upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg
+        uses: FedericoCarboni/setup-ffmpeg@v3
+        with:
+          ffmpeg-version: release
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Pick slot (0-5)
+        id: slot
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "index=${{ inputs.slot }}" >> "$GITHUB_OUTPUT"
+          else
+            H=$(date -u +%H)
+            case "$H" in
+              02) IDX=0 ;;
+              06) IDX=1 ;;
+              10) IDX=2 ;;
+              14) IDX=3 ;;
+              18) IDX=4 ;;
+              22) IDX=5 ;;
+              *)  IDX=0 ;;
+            esac
+            echo "index=$IDX" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: python scripts/generate_video.py "${{ steps.slot.outputs.index }}"
+
+      - name: Upload to YouTube
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: python scripts/upload_youtube.py "meta_${{ steps.slot.outputs.index }}.json"
+
+      - name: Update history.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add history.json
+          git commit -m "Record slot ${{ steps.slot.outputs.index }}" || exit 0
+          git push
