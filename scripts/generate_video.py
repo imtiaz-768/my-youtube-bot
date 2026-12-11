@@ -33,7 +33,8 @@ def load_history():
     if not os.path.exists(HISTORY_FILE):
         return []
     with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    return data if isinstance(data, list) else []
 
 
 def save_history(history):
@@ -75,11 +76,36 @@ Return ONLY valid JSON with keys:
 
 
 def fmt_srt_time(seconds):
-    ms = int(round(seconds * 1000))
+    ms = max(0, int(round(seconds * 1000)))
     h, ms = divmod(ms, 3600000)
     m, ms = divmod(ms, 60000)
     s, ms = divmod(ms, 1000)
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def get_duration(media_path):
+    out = subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", media_path
+    ]).decode().strip()
+    return float(out)
+
+
+def build_fallback_srt_lines(text, total_dur):
+    words = text.split()
+    if not words:
+        return [f"1\n{fmt_srt_time(0)} --> {fmt_srt_time(max(total_dur, 5.0))}\n \n"]
+
+    chunks = [" ".join(words[i:i + 3]) for i in range(0, len(words), 3)]
+    step = max(total_dur, 1.0) / len(chunks)
+    lines = []
+    for idx, phrase in enumerate(chunks, start=1):
+        t_start = idx - 1
+        t_start_sec = (idx - 1) * step
+        t_end_sec = max(idx * step, t_start_sec + 0.4)
+        _ = t_start
+        lines.append(f"{idx}\n{fmt_srt_time(t_start_sec)} --> {fmt_srt_time(t_end_sec)}\n{phrase}\n")
+    return lines
 
 
 async def synth_voice_and_srt(text, voice, out_mp3, out_srt):
@@ -102,20 +128,17 @@ async def synth_voice_and_srt(text, voice, out_mp3, out_srt):
             continue
         t_start = group[0][1]
         t_end = max(group[-1][2], t_start + 0.35)
-        phrase = " ".join(w[0] for w in group)
-        srt_lines.append(f"{idx}\n{fmt_srt_time(t_start)} --> {fmt_srt_time(t_end)}\n{phrase}\n")
-        idx += 1
+        phrase = " ".join(w[0] for w in group).strip()
+        if phrase:
+            srt_lines.append(f"{idx}\n{fmt_srt_time(t_start)} --> {fmt_srt_time(t_end)}\n{phrase}\n")
+            idx += 1
+
+    if not srt_lines:
+        audio_dur = get_duration(out_mp3) if os.path.exists(out_mp3) else 25.0
+        srt_lines = build_fallback_srt_lines(text, audio_dur)
 
     with open(out_srt, "w", encoding="utf-8") as srt_f:
         srt_f.write("\n".join(srt_lines))
-
-
-def get_duration(media_path):
-    out = subprocess.check_output([
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", media_path
-    ]).decode().strip()
-    return float(out)
 
 
 def fetch_clips(queries, fallback_queries, prefix):
@@ -178,10 +201,16 @@ def render_final(clips, voice_mp3, srt_path, out_mp4):
         "-c", "copy", merged_video
     ], check=True)
 
+    if not os.path.exists(srt_path) or os.path.getsize(srt_path) == 0:
+        fallback_lines = build_fallback_srt_lines("", total_dur)
+        with open(srt_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(fallback_lines))
+
+    safe_srt = srt_path.replace("\\", "/")
     style = "FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=3,Outline=2,Alignment=10,MarginV=120"
     subprocess.run([
         "ffmpeg", "-y", "-i", merged_video, "-i", voice_mp3,
-        "-vf", f"subtitles={srt_path}:force_style='{style}'",
+        "-vf", f"subtitles={safe_srt}:force_style='{style}'",
         "-map", "0:v:0", "-map", "1:a:0",
         "-c:v", "libx264", "-preset", "fast", "-crf", "23",
         "-c:a", "aac", "-b:a", "128k",
