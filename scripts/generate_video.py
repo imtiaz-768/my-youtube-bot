@@ -28,9 +28,9 @@ NICHES = {
     "math_animation": {
         "voice": "en-US-ChristopherNeural",
         "is_kids": False,
-        "topic_hint": "Visual Math Intuition (quadratic parabolas, shifting h and k, slope & intercept, sine waves, or circles)",
-        "style_rule": "Clear, energetic math teacher tone. Explain how changing a number changes the shape on the graph.",
-        "fallback_queries": ["mathematics chalkboard", "geometry lines", "abstract neon"],
+        "topic_hint": "Visual Math & Science Beats (key equations, curves, parabolas, waves, circles, or famous math/physics ideas)",
+        "style_rule": "Fast-paced, engaging presenter tone like a visual math/science breakdown. Short punchy beats with clear formulas.",
+        "fallback_queries": ["mathematics chalkboard", "science laboratory", "galaxy nebula"],
     },
 }
 
@@ -59,22 +59,21 @@ def build_script(slot, used_titles):
 
     if niche_key == "math_animation":
         prompt = f"""
-Create a 25-35 second visual math YouTube Short script about: {cfg["topic_hint"]}.
+Create a 30-42 second visual math/science YouTube Short script about: {cfg["topic_hint"]}.
 Style: {cfg["style_rule"]}
 Do NOT repeat these titles: {used_titles[-75:]}.
 
 Return ONLY valid JSON with keys:
 - "title": catchy Short title under 70 chars (include #Shorts)
 - "description": two short sentences + 3 hashtags
-- "narration": spoken text (~65-85 words, clear sentences)
-- "queries": list of 3 short 1-2 word fallback keywords
-- "math_spec": object with:
+- "narration": spoken text (~80-110 words, broken into 4-5 clear beats)
+- "queries": list of 3 short 1-2 word image/video search keywords
+- "beats": list of 4 to 5 objects, each with:
+  - "heading": short label (max 4 words, e.g. "Parabola Shift" or "Wave Frequency")
+  - "formula": short plain formula or key fact (max 28 chars, e.g. "y = a(x - h)^2 + k")
   - "shape": one of "parabola", "linear", "sine", "circle"
-  - "equation": short plain formula like "y = a(x - h)^2 + k" or "y = mx + b"
-  - "caption_top": short title shown at top of board (max 5 words)
-  - "param_name": one of "a", "h", "k", "m", "b", "amp", "radius"
-  - "start_val": number (e.g. 1.0 or 0.0)
-  - "end_val": number (e.g. 2.5 or 3.0)
+  - "start_val": number (e.g. 0.5)
+  - "end_val": number (e.g. 3.0)
 """
     else:
         prompt = f"""
@@ -167,6 +166,28 @@ async def synth_voice_and_srt(text, voice, out_mp3, out_srt):
         srt_f.write("\n".join(srt_lines))
 
 
+def fetch_backdrop_image(queries, fallback_queries, out_path):
+    search_list = list(queries) + [q for q in fallback_queries if q not in queries]
+    for q in search_list:
+        try:
+            resp = requests.get(
+                "https://pixabay.com/api/",
+                params={"key": PIXABAY_API_KEY, "q": q, "image_type": "photo", "per_page": 5},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            for hit in resp.json().get("hits", []):
+                url = hit.get("largeImageURL") or hit.get("webformatURL")
+                if url:
+                    img_data = requests.get(url, timeout=60).content
+                    with open(out_path, "wb") as f:
+                        f.write(img_data)
+                    return out_path
+        except Exception:
+            continue
+    return None
+
+
 def fetch_clips(queries, fallback_queries, prefix):
     clips = []
     search_list = list(queries) + [q for q in fallback_queries if q not in queries]
@@ -200,85 +221,114 @@ def fetch_clips(queries, fallback_queries, prefix):
     return clips
 
 
-def render_math_animation(math_spec, voice_mp3, srt_path, out_mp4):
-    total_dur = max(get_duration(voice_mp3), 8.0)
+def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_mp4):
+    total_dur = max(get_duration(voice_mp3), 10.0)
     fps = 24
     num_frames = int(round(total_dur * fps))
     frames_dir = f"{out_mp4}_frames"
     os.makedirs(frames_dir, exist_ok=True)
 
-    spec = math_spec if isinstance(math_spec, dict) else {}
-    shape = str(spec.get("shape", "parabola")).lower()
-    equation = str(spec.get("equation", "y = a(x - h)^2 + k"))
-    caption_top = str(spec.get("caption_top", "Visual Math"))
-    param_name = str(spec.get("param_name", "a"))
-    try:
-        start_val = float(spec.get("start_val", 1.0))
-    except (TypeError, ValueError):
-        start_val = 1.0
-    try:
-        end_val = float(spec.get("end_val", 2.5))
-    except (TypeError, ValueError):
-        end_val = 2.5
+    beats = data.get("beats") if isinstance(data.get("beats"), list) and data.get("beats") else [
+        {"heading": "Quadratic Curve", "formula": "y = a(x - h)^2 + k", "shape": "parabola", "start_val": 0.5, "end_val": 2.6},
+        {"heading": "Linear Slope", "formula": "y = mx + b", "shape": "linear", "start_val": -2.0, "end_val": 2.5},
+        {"heading": "Sine Wave", "formula": "y = A sin(kx)", "shape": "sine", "start_val": 0.8, "end_val": 3.5},
+        {"heading": "Unit Circle", "formula": "x^2 + y^2 = r^2", "shape": "circle", "start_val": 1.0, "end_val": 4.2},
+    ]
 
-    x = np.linspace(-6, 6, 400)
+    bg_img = None
+    if bg_image_path and os.path.exists(bg_image_path):
+        try:
+            bg_img = plt.imread(bg_image_path)
+        except Exception:
+            bg_img = None
+
+    x = np.linspace(-6, 6, 350)
+    beat_count = len(beats)
 
     try:
         for i in range(num_frames):
             t_norm = i / max(num_frames - 1, 1)
-            osc = 0.5 - 0.5 * np.cos(2 * np.pi * t_norm)
-            val = start_val + (end_val - start_val) * osc
+            beat_idx = min(int(t_norm * beat_count), beat_count - 1)
+            beat_local_t = (t_norm * beat_count) - beat_idx
+            osc = 0.5 - 0.5 * np.cos(2 * np.pi * beat_local_t)
+
+            beat = beats[beat_idx] if isinstance(beats[beat_idx], dict) else {}
+            heading = str(beat.get("heading", "Math Concept"))[:28]
+            formula = str(beat.get("formula", "f(x)"))[:32]
+            shape = str(beat.get("shape", "parabola")).lower()
+            try:
+                v0 = float(beat.get("start_val", 0.5))
+            except (TypeError, ValueError):
+                v0 = 0.5
+            try:
+                v1 = float(beat.get("end_val", 2.5))
+            except (TypeError, ValueError):
+                v1 = 2.5
+            val = v0 + (v1 - v0) * osc
 
             fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
-            fig.patch.set_facecolor("#0f291e")
+            fig.patch.set_facecolor("#0b1320")
 
-            ax = fig.add_axes([0.10, 0.27, 0.80, 0.44])
-            ax.set_facecolor("#143628")
+            # Pan & zoom background layer (similar to slow camera push/pan over a wide image)
+            ax_bg = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+            ax_bg.set_axis_off()
+            if bg_img is not None:
+                h_img, w_img = bg_img.shape[0], bg_img.shape[1]
+                zoom = 1.15 + 0.25 * np.sin(2 * np.pi * t_norm)
+                crop_w = max(int(w_img / zoom), 10)
+                crop_h = max(int(h_img / zoom), 10)
+                pan_x = 0.5 + 0.25 * np.cos(2 * np.pi * t_norm + beat_idx)
+                pan_y = 0.5 + 0.20 * np.sin(2 * np.pi * t_norm + beat_idx)
+                x0 = int(np.clip((w_img - crop_w) * pan_x, 0, max(w_img - crop_w, 0)))
+                y0 = int(np.clip((h_img - crop_h) * pan_y, 0, max(h_img - crop_h, 0)))
+                ax_bg.imshow(bg_img[y0:y0 + crop_h, x0:x0 + crop_w], aspect="auto")
+                # Dark scrim so text and diagram pop clearly
+                rect = plt.Rectangle((0, 0), 1, 1, transform=ax_bg.transAxes, facecolor="#09111e", alpha=0.72)
+                ax_bg.add_patch(rect)
+            else:
+                ax_bg.set_facecolor("#0b1320")
+
+            # Header card
+            fig.text(
+                0.5, 0.86, f"{beat_idx + 1}/{beat_count}  •  {heading}",
+                color="#ffffff", fontsize=26, fontweight="bold", ha="center", va="center"
+            )
+            fig.text(
+                0.5, 0.80, formula,
+                color="#ffd43b", fontsize=24, fontweight="bold", ha="center", va="center"
+            )
+
+            # Central animated math/science plot
+            ax = fig.add_axes([0.13, 0.30, 0.74, 0.42])
+            ax.set_facecolor("#101d30")
             ax.set_xlim(-6, 6)
             ax.set_ylim(-6, 6)
-            ax.axhline(0, color="#7aa893", linewidth=1.2, alpha=0.8)
-            ax.axvline(0, color="#7aa893", linewidth=1.2, alpha=0.8)
-            ax.grid(True, color="#265943", linestyle="--", linewidth=0.8, alpha=0.7)
-            ax.tick_params(colors="#b8d8c8", labelsize=12)
+            ax.axhline(0, color="#64748b", linewidth=1.2, alpha=0.8)
+            ax.axvline(0, color="#64748b", linewidth=1.2, alpha=0.8)
+            ax.grid(True, color="#1e293b", linestyle="--", linewidth=0.9, alpha=0.85)
+            ax.tick_params(colors="#cbd5e1", labelsize=12)
 
             if shape == "linear":
-                m = val if param_name == "m" else 1.5
-                b = val if param_name == "b" else 0.0
-                y = np.clip(m * x + b, -6, 6)
-                ax.plot(x, y, color="#ffe066", linewidth=5)
-                ax.scatter([0], [np.clip(b, -6, 6)], color="#ff6b6b", s=120, zorder=5)
+                y = np.clip(val * x + 0.5 * np.sin(beat_local_t * np.pi), -6, 6)
+                ax.plot(x, y, color="#38bdf8", linewidth=5)
             elif shape == "sine":
-                amp = np.clip(val, 0.5, 4.5) if param_name == "amp" else 2.2
-                freq = np.clip(val, 0.5, 3.5) if param_name == "freq" else 1.2
-                y = amp * np.sin(freq * x)
-                ax.plot(x, y, color="#4dabf7", linewidth=5)
+                amp = np.clip(abs(val), 0.6, 4.5)
+                y = amp * np.sin(1.4 * x + beat_local_t * 4.0)
+                ax.plot(x, y, color="#a78bfa", linewidth=5)
             elif shape == "circle":
-                r = np.clip(val, 0.8, 5.0) if param_name == "radius" else 2.5
-                theta = np.linspace(0, 2 * np.pi, 400)
-                ax.plot(r * np.cos(theta), r * np.sin(theta), color="#69db7c", linewidth=5)
+                r = np.clip(abs(val), 0.8, 5.0)
+                theta = np.linspace(0, 2 * np.pi * (0.25 + 0.75 * beat_local_t), 350)
+                ax.plot(r * np.cos(theta), r * np.sin(theta), color="#4ade80", linewidth=5)
             else:
-                a = val if param_name == "a" else 0.8
-                h = val if param_name == "h" else 0.0
-                k = val if param_name == "k" else 0.0
-                if param_name == "a" and abs(a) < 0.25:
-                    a = 0.25 if a >= 0 else -0.25
-                y = np.clip(a * ((x - h) ** 2) + k, -6, 6)
-                ax.plot(x, y, color="#ffd43b", linewidth=5)
-                vx = np.clip(h, -5.8, 5.8)
-                vy = np.clip(k, -5.8, 5.8)
-                ax.scatter([vx], [vy], color="#ff6b6b", s=140, zorder=5)
+                a = val if abs(val) >= 0.25 else 0.6
+                h = 1.2 * np.sin(beat_local_t * np.pi)
+                y = np.clip(a * ((x - h) ** 2) - 2.0, -6, 6)
+                ax.plot(x, y, color="#fbbf24", linewidth=5)
+                ax.scatter([np.clip(h, -5.5, 5.5)], [-2.0], color="#f87171", s=130, zorder=5)
 
             fig.text(
-                0.5, 0.85, caption_top[:40],
-                color="#ffffff", fontsize=28, fontweight="bold", ha="center", va="center"
-            )
-            fig.text(
-                0.5, 0.79, equation[:45],
-                color="#ffe066", fontsize=24, ha="center", va="center"
-            )
-            fig.text(
-                0.5, 0.74, f"{param_name} = {val:.2f}",
-                color="#74c0fc", fontsize=24, fontweight="bold", ha="center", va="center"
+                0.5, 0.25, f"value = {val:.2f}",
+                color="#7dd3fc", fontsize=22, fontweight="bold", ha="center", va="center"
             )
 
             frame_path = os.path.join(frames_dir, f"frame_{i:04d}.png")
@@ -291,7 +341,7 @@ def render_math_animation(math_spec, voice_mp3, srt_path, out_mp4):
                 f.write("\n".join(fallback_lines))
 
         safe_srt = srt_path.replace("\\", "/")
-        style = "FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=3,Outline=2,Alignment=10,MarginV=120"
+        style = "FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=3,Outline=2,Alignment=10,MarginV=110"
         input_pattern = os.path.join(frames_dir, "frame_%04d.png").replace("\\", "/")
 
         subprocess.run([
@@ -362,11 +412,15 @@ def main():
     srt_path = f"subs_{slot}.srt"
     final_mp4 = f"short_{slot}.mp4"
     meta_path = f"meta_{slot}.json"
+    bg_path = f"bg_{slot}.jpg"
 
     asyncio.run(synth_voice_and_srt(data["narration"], data["voice"], voice_mp3, srt_path))
 
     if data["niche"] == "math_animation":
-        render_math_animation(data.get("math_spec"), voice_mp3, srt_path, final_mp4)
+        fetched_bg = fetch_backdrop_image(data["queries"], cfg["fallback_queries"], bg_path)
+        render_pan_zoom_diagram_short(data, fetched_bg, voice_mp3, srt_path, final_mp4)
+        if fetched_bg and os.path.exists(fetched_bg):
+            os.remove(fetched_bg)
     else:
         clips = fetch_clips(data["queries"], cfg["fallback_queries"], f"s{slot}")
         render_final(clips, voice_mp3, srt_path, final_mp4)
