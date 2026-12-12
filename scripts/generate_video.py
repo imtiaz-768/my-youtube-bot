@@ -16,6 +16,13 @@ matplotlib.use("Agg")
 HISTORY_FILE = "history.json"
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 
+# Optional local background sound files in your repo (vocal/nasheed or calm ambient)
+BG_SOUND_CANDIDATES = [
+    "assets/islamic_bg.mp3",
+    "assets/nasheed_bg.mp3",
+    "assets/bg_sound.mp3",
+]
+
 SUBTITLE_STYLE = (
     "FontName=DejaVu Sans,FontSize=15,PrimaryColour=&H00FFFFFF,"
     "OutlineColour=&H00000000,BorderStyle=3,Outline=2,Alignment=2,MarginV=160"
@@ -55,6 +62,13 @@ def get_niche_for_slot(slot):
     return key, NICHES[key]
 
 
+def find_bg_sound():
+    for candidate in BG_SOUND_CANDIDATES:
+        if os.path.exists(candidate) and os.path.getsize(candidate) > 0:
+            return candidate
+    return None
+
+
 def build_script(slot, used_titles):
     niche_key, cfg = get_niche_for_slot(slot)
     client = genai.Client(api_key=GEMINI_API_KEY)
@@ -79,7 +93,7 @@ Return ONLY valid JSON with keys:
 """
     else:
         prompt = f"""
-Write a 35-50 second narrative YouTube Short script about: {cfg["topic_hint"]}.
+Write a 35-50 second cartoon story YouTube Short script about: {cfg["topic_hint"]}.
 Style: {cfg["style_rule"]}
 Do NOT repeat these titles: {used_titles[-75:]}.
 
@@ -87,7 +101,7 @@ Return ONLY valid JSON with keys:
 - "title": compelling story title under 70 chars (include #Shorts)
 - "description": two short sentences summarizing the story and moral + 3 hashtags
 - "narration": spoken story (~95-130 words) with a strong opening scene, rising tension, turning point, and closing takeaway
-- "scenes": list of 4 to 5 short visual scene prompts (each max 14 words, no text on image, cinematic mood)
+- "scenes": list of 4 to 5 short cartoon scene descriptions (each max 14 words, no text or speech bubbles in image)
 """
 
     res = client.models.generate_content(
@@ -166,12 +180,33 @@ async def synth_voice_and_srt(text, voice, out_mp3, out_srt):
         srt_f.write("\n".join(srt_lines))
 
 
+def build_mixed_audio(voice_mp3, total_dur, out_audio_mp3):
+    bg_sound = find_bg_sound()
+    if not bg_sound:
+        return voice_mp3
+
+    # Voice at 100%, gentle background sound looped at 12% volume
+    subprocess.run([
+        "ffmpeg", "-y",
+        "-i", voice_mp3,
+        "-stream_loop", "-1", "-i", bg_sound,
+        "-t", f"{total_dur:.2f}",
+        "-filter_complex",
+        "[0:a]volume=1.0[voice];[1:a]volume=0.12,afade=t=out:st="
+        f"{max(total_dur - 1.5, 0):.2f}:d=1.5[bg];[voice][bg]amix=inputs=2:duration=first:dropout_transition=2[outa]",
+        "-map", "[outa]",
+        "-c:a", "aac", "-b:a", "128k",
+        out_audio_mp3
+    ], check=True)
+    return out_audio_mp3
+
+
 def render_fallback_scene_card(prompt_text, scene_idx, out_path):
     palettes = [
-        ("#09131f", "#1e3a5f", "#fbbf24"),
-        ("#120c1d", "#3b1d5e", "#38bdf8"),
-        ("#0a1916", "#16423b", "#4ade80"),
-        ("#1c1209", "#5c3412", "#f97316"),
+        ("#0f2036", "#2b5876", "#fbbf24"),
+        ("#1b1438", "#4a3f8a", "#38bdf8"),
+        ("#102a24", "#276749", "#4ade80"),
+        ("#2a190d", "#7c471b", "#f97316"),
     ]
     bg, accent, glow = palettes[scene_idx % len(palettes)]
 
@@ -185,14 +220,14 @@ def render_fallback_scene_card(prompt_text, scene_idx, out_path):
     rng = np.random.default_rng(scene_idx + 42)
     angles = np.linspace(0, 2 * np.pi, 300)
     for r in [2.5, 5.0, 7.5]:
-        ax.plot(r * np.cos(angles), r * np.sin(angles), color=accent, alpha=0.35, lw=2)
+        ax.plot(r * np.cos(angles), r * np.sin(angles), color=accent, alpha=0.4, lw=2.5)
 
-    stars_x = rng.uniform(-9.5, 9.5, 80)
-    stars_y = rng.uniform(-9.5, 9.5, 80)
-    ax.scatter(stars_x, stars_y, s=rng.uniform(8, 45, 80), color=glow, alpha=0.55)
+    stars_x = rng.uniform(-9.5, 9.5, 70)
+    stars_y = rng.uniform(-9.5, 9.5, 70)
+    ax.scatter(stars_x, stars_y, s=rng.uniform(10, 50, 70), color=glow, alpha=0.65)
 
     ax.text(
-        0, 1.2, f"SCENE {scene_idx + 1}",
+        0, 1.4, f"CARTOON SCENE {scene_idx + 1}",
         color=glow, fontsize=22, fontweight="bold", ha="center", va="center"
     )
     ax.text(
@@ -205,12 +240,18 @@ def render_fallback_scene_card(prompt_text, scene_idx, out_path):
     return out_path
 
 
-def generate_scene_image(prompt_text, scene_idx, out_path):
+def generate_scene_image(prompt_text, scene_idx, out_path, cartoon_style=True):
     client = genai.Client(api_key=GEMINI_API_KEY)
+    style_prefix = (
+        "2D cartoon animation style, warm expressive digital illustration, clean outlines, "
+        "rich colors, vertical framing, no text, no captions, no watermarks: "
+        if cartoon_style
+        else "Cinematic vertical illustration, moody lighting, no text or watermarks: "
+    )
     try:
         resp = client.models.generate_content(
             model="gemini-2.5-flash-image",
-            contents=f"Cinematic vertical illustration, moody lighting, no text or watermarks: {prompt_text}",
+            contents=f"{style_prefix}{prompt_text}",
             config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
         )
         for cand in resp.candidates or []:
@@ -233,18 +274,19 @@ def render_story_pan_zoom(scenes, voice_mp3, srt_path, out_mp4):
     num_frames = int(round(total_dur * fps))
     frames_dir = f"{out_mp4}_frames"
     os.makedirs(frames_dir, exist_ok=True)
+    mixed_audio_path = f"{out_mp4}_mixed.m4a"
 
     scene_list = scenes if isinstance(scenes, list) and scenes else [
-        "A sudden storm darkens a rocky mountain path at dusk",
-        "Three travelers shelter inside a quiet stone cave",
-        "Warm golden light breaks through clouds after hardship",
-        "Peaceful calm landscape at sunrise with soft rays",
+        "Cartoon travelers walking along a winding desert path as storm clouds gather",
+        "Cartoon friends sheltering inside a cozy stone cave as rain falls outside",
+        "Warm golden sunlight shining through clouds above a peaceful valley",
+        "Smiling cartoon travelers walking safely into morning light",
     ]
 
     scene_imgs = []
     for idx, desc in enumerate(scene_list[:5]):
         img_file = f"{out_mp4}_scene_{idx}.png"
-        generate_scene_image(str(desc), idx, img_file)
+        generate_scene_image(str(desc), idx, img_file, cartoon_style=True)
         try:
             scene_imgs.append(plt.imread(img_file))
         except Exception:
@@ -286,13 +328,14 @@ def render_story_pan_zoom(scenes, voice_mp3, srt_path, out_mp4):
             with open(srt_path, "w", encoding="utf-8") as f:
                 f.write("\n".join(fallback_lines))
 
+        audio_input = build_mixed_audio(voice_mp3, total_dur, mixed_audio_path)
         safe_srt = srt_path.replace("\\", "/")
         input_pattern = os.path.join(frames_dir, "frame_%04d.png").replace("\\", "/")
 
         subprocess.run([
             "ffmpeg", "-y",
             "-framerate", str(fps), "-i", input_pattern,
-            "-i", voice_mp3,
+            "-i", audio_input,
             "-vf", f"subtitles={safe_srt}:force_style='{SUBTITLE_STYLE}'",
             "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "libx264", "-preset", "fast", "-crf", "23",
@@ -301,6 +344,8 @@ def render_story_pan_zoom(scenes, voice_mp3, srt_path, out_mp4):
         ], check=True)
     finally:
         shutil.rmtree(frames_dir, ignore_errors=True)
+        if os.path.exists(mixed_audio_path):
+            os.remove(mixed_audio_path)
 
 
 def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_mp4):
@@ -309,6 +354,7 @@ def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_
     num_frames = int(round(total_dur * fps))
     frames_dir = f"{out_mp4}_frames"
     os.makedirs(frames_dir, exist_ok=True)
+    mixed_audio_path = f"{out_mp4}_mixed.m4a"
 
     beats = data.get("beats") if isinstance(data.get("beats"), list) and data.get("beats") else [
         {"heading": "Quadratic Curve", "formula": "y = a(x - h)^2 + k", "shape": "parabola", "start_val": 0.5, "end_val": 2.6},
@@ -418,13 +464,14 @@ def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_
             with open(srt_path, "w", encoding="utf-8") as f:
                 f.write("\n".join(fallback_lines))
 
+        audio_input = build_mixed_audio(voice_mp3, total_dur, mixed_audio_path)
         safe_srt = srt_path.replace("\\", "/")
         input_pattern = os.path.join(frames_dir, "frame_%04d.png").replace("\\", "/")
 
         subprocess.run([
             "ffmpeg", "-y",
             "-framerate", str(fps), "-i", input_pattern,
-            "-i", voice_mp3,
+            "-i", audio_input,
             "-vf", f"subtitles={safe_srt}:force_style='{SUBTITLE_STYLE}'",
             "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "libx264", "-preset", "fast", "-crf", "23",
@@ -433,6 +480,8 @@ def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_
         ], check=True)
     finally:
         shutil.rmtree(frames_dir, ignore_errors=True)
+        if os.path.exists(mixed_audio_path):
+            os.remove(mixed_audio_path)
 
 
 def main():
@@ -450,7 +499,7 @@ def main():
 
     if data["niche"] == "math_animation":
         bg_prompt = str(data.get("scene_prompt") or "dark chalkboard geometry and mathematics grid")
-        fetched_bg = generate_scene_image(bg_prompt, slot, bg_path)
+        fetched_bg = generate_scene_image(bg_prompt, slot, bg_path, cartoon_style=False)
         render_pan_zoom_diagram_short(data, fetched_bg, voice_mp3, srt_path, final_mp4)
         if fetched_bg and os.path.exists(fetched_bg):
             os.remove(fetched_bg)
