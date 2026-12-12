@@ -9,13 +9,12 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 from google import genai
-import requests
+from google.genai import types
 
 matplotlib.use("Agg")
 
 HISTORY_FILE = "history.json"
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
-PIXABAY_API_KEY = os.environ["PIXABAY_API_KEY"]
 
 SUBTITLE_STYLE = (
     "FontName=DejaVu Sans,FontSize=15,PrimaryColour=&H00FFFFFF,"
@@ -26,16 +25,14 @@ NICHES = {
     "islamic_stories": {
         "voice": "en-US-ChristopherNeural",
         "is_kids": False,
-        "topic_hint": "Authentic, uplifting Islamic stories, Hadith lessons, or moral stories from history (e.g., patience, sincerity, gratitude, trust in Allah, helping others)",
-        "style_rule": "Start immediately with the story hook. Keep narration respectful, vivid, and easy to follow, ending with a clear life lesson. Avoid graphic content.",
-        "fallback_queries": ["dark cave", "storm clouds", "desert landscape"],
+        "topic_hint": "Authentic, uplifting Islamic stories, Hadith lessons, or moral stories from history (patience, sincerity, gratitude, trust in Allah, honesty)",
+        "style_rule": "Hook immediately with the story. Keep narration vivid, respectful, and engaging with a clear moral takeaway at the end. No graphic violence.",
     },
     "math_animation": {
         "voice": "en-US-ChristopherNeural",
         "is_kids": False,
         "topic_hint": "Visual Math & Science Beats (key equations, curves, parabolas, waves, circles, or famous math/physics ideas)",
         "style_rule": "Fast-paced, engaging presenter tone like a visual math/science breakdown. Short punchy beats with clear formulas.",
-        "fallback_queries": ["mathematics chalkboard", "science laboratory", "galaxy nebula"],
     },
 }
 
@@ -72,7 +69,7 @@ Return ONLY valid JSON with keys:
 - "title": catchy Short title under 70 chars (include #Shorts)
 - "description": two short sentences + 3 hashtags
 - "narration": spoken text (~80-110 words, broken into 4-5 clear beats)
-- "queries": list of 3 short 1-2 word image/video search keywords
+- "scene_prompt": short visual backdrop prompt (max 12 words)
 - "beats": list of 4 to 5 objects, each with:
   - "heading": short label (max 4 words, e.g. "Parabola Shift" or "Wave Frequency")
   - "formula": short plain formula or key fact (max 28 chars, e.g. "y = a(x - h)^2 + k")
@@ -90,7 +87,7 @@ Return ONLY valid JSON with keys:
 - "title": compelling story title under 70 chars (include #Shorts)
 - "description": two short sentences summarizing the story and moral + 3 hashtags
 - "narration": spoken story (~95-130 words) with a strong opening scene, rising tension, turning point, and closing takeaway
-- "queries": list of 3 short 1-2 word visual video search keywords matching the story scenes
+- "scenes": list of 4 to 5 short visual scene prompts (each max 14 words, no text on image, cinematic mood)
 """
 
     res = client.models.generate_content(
@@ -102,8 +99,6 @@ Return ONLY valid JSON with keys:
     data["niche"] = niche_key
     data["voice"] = cfg["voice"]
     data["is_kids"] = False
-    if not isinstance(data.get("queries"), list) or len(data["queries"]) < 3:
-        data["queries"] = cfg["fallback_queries"]
     return data
 
 
@@ -171,59 +166,141 @@ async def synth_voice_and_srt(text, voice, out_mp3, out_srt):
         srt_f.write("\n".join(srt_lines))
 
 
-def fetch_backdrop_image(queries, fallback_queries, out_path):
-    search_list = list(queries) + [q for q in fallback_queries if q not in queries]
-    for q in search_list:
-        try:
-            resp = requests.get(
-                "https://pixabay.com/api/",
-                params={"key": PIXABAY_API_KEY, "q": q, "image_type": "photo", "per_page": 5},
-                timeout=30,
-            )
-            resp.raise_for_status()
-            for hit in resp.json().get("hits", []):
-                url = hit.get("largeImageURL") or hit.get("webformatURL")
-                if url:
-                    img_data = requests.get(url, timeout=60).content
-                    with open(out_path, "wb") as f:
-                        f.write(img_data)
-                    return out_path
-        except Exception:
-            continue
-    return None
+def render_fallback_scene_card(prompt_text, scene_idx, out_path):
+    palettes = [
+        ("#09131f", "#1e3a5f", "#fbbf24"),
+        ("#120c1d", "#3b1d5e", "#38bdf8"),
+        ("#0a1916", "#16423b", "#4ade80"),
+        ("#1c1209", "#5c3412", "#f97316"),
+    ]
+    bg, accent, glow = palettes[scene_idx % len(palettes)]
+
+    fig = plt.figure(figsize=(12.8, 12.8), dpi=100)
+    fig.patch.set_facecolor(bg)
+    ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+    ax.set_axis_off()
+    ax.set_xlim(-10, 10)
+    ax.set_ylim(-10, 10)
+
+    rng = np.random.default_rng(scene_idx + 42)
+    angles = np.linspace(0, 2 * np.pi, 300)
+    for r in [2.5, 5.0, 7.5]:
+        ax.plot(r * np.cos(angles), r * np.sin(angles), color=accent, alpha=0.35, lw=2)
+
+    stars_x = rng.uniform(-9.5, 9.5, 80)
+    stars_y = rng.uniform(-9.5, 9.5, 80)
+    ax.scatter(stars_x, stars_y, s=rng.uniform(8, 45, 80), color=glow, alpha=0.55)
+
+    ax.text(
+        0, 1.2, f"SCENE {scene_idx + 1}",
+        color=glow, fontsize=22, fontweight="bold", ha="center", va="center"
+    )
+    ax.text(
+        0, -1.2, prompt_text[:75],
+        color="#f8fafc", fontsize=20, ha="center", va="center", wrap=True
+    )
+
+    plt.savefig(out_path, facecolor=bg)
+    plt.close(fig)
+    return out_path
 
 
-def fetch_clips(queries, fallback_queries, prefix):
-    clips = []
-    search_list = list(queries) + [q for q in fallback_queries if q not in queries]
-
-    for q in search_list:
-        if len(clips) >= 3:
-            break
-        resp = requests.get(
-            "https://pixabay.com/api/videos/",
-            params={"key": PIXABAY_API_KEY, "q": q, "per_page": 5},
-            timeout=30,
+def generate_scene_image(prompt_text, scene_idx, out_path):
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    try:
+        resp = client.models.generate_content(
+            model="gemini-2.5-flash-image",
+            contents=f"Cinematic vertical illustration, moody lighting, no text or watermarks: {prompt_text}",
+            config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
         )
-        resp.raise_for_status()
-        for hit in resp.json().get("hits", []):
-            videos = hit.get("videos", {})
-            for variant in ("medium", "large", "small"):
-                info = videos.get(variant, {})
-                url = info.get("url")
-                if url and info.get("height", 0) >= 480:
-                    idx = len(clips)
-                    path = f"{prefix}_clip_{idx}.mp4"
-                    with open(path, "wb") as f:
-                        f.write(requests.get(url, timeout=60).content)
-                    clips.append(path)
-                    break
-            if len(clips) >= 3:
-                break
+        for cand in resp.candidates or []:
+            content = getattr(cand, "content", None)
+            for part in getattr(content, "parts", []) or []:
+                inline = getattr(part, "inline_data", None)
+                if inline and getattr(inline, "data", None):
+                    with open(out_path, "wb") as f:
+                        f.write(inline.data)
+                    return out_path
+    except Exception:
+        pass
 
-    if not clips:
-        raise RuntimeError("No Pixabay video clips found.")
-    return clips
+    return render_fallback_scene_card(prompt_text, scene_idx, out_path)
+
+
+def render_story_pan_zoom(scenes, voice_mp3, srt_path, out_mp4):
+    total_dur = max(get_duration(voice_mp3), 10.0)
+    fps = 24
+    num_frames = int(round(total_dur * fps))
+    frames_dir = f"{out_mp4}_frames"
+    os.makedirs(frames_dir, exist_ok=True)
+
+    scene_list = scenes if isinstance(scenes, list) and scenes else [
+        "A sudden storm darkens a rocky mountain path at dusk",
+        "Three travelers shelter inside a quiet stone cave",
+        "Warm golden light breaks through clouds after hardship",
+        "Peaceful calm landscape at sunrise with soft rays",
+    ]
+
+    scene_imgs = []
+    for idx, desc in enumerate(scene_list[:5]):
+        img_file = f"{out_mp4}_scene_{idx}.png"
+        generate_scene_image(str(desc), idx, img_file)
+        try:
+            scene_imgs.append(plt.imread(img_file))
+        except Exception:
+            pass
+        if os.path.exists(img_file):
+            os.remove(img_file)
+
+    count = max(len(scene_imgs), 1)
+
+    try:
+        for i in range(num_frames):
+            t_norm = i / max(num_frames - 1, 1)
+            s_idx = min(int(t_norm * count), count - 1)
+            local_t = (t_norm * count) - s_idx
+
+            fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
+            fig.patch.set_facecolor("#090d16")
+            ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+            ax.set_axis_off()
+
+            if scene_imgs:
+                img = scene_imgs[s_idx]
+                h_img, w_img = img.shape[0], img.shape[1]
+                zoom = 1.08 + 0.22 * local_t
+                crop_w = max(int(w_img / zoom), 10)
+                crop_h = max(int(h_img / zoom), 10)
+                pan_x = 0.5 + 0.18 * np.sin(np.pi * local_t) * (1 if s_idx % 2 == 0 else -1)
+                pan_y = 0.5 + 0.12 * np.cos(np.pi * local_t)
+                x0 = int(np.clip((w_img - crop_w) * pan_x, 0, max(w_img - crop_w, 0)))
+                y0 = int(np.clip((h_img - crop_h) * pan_y, 0, max(h_img - crop_h, 0)))
+                ax.imshow(img[y0:y0 + crop_h, x0:x0 + crop_w], aspect="auto")
+
+            frame_path = os.path.join(frames_dir, f"frame_{i:04d}.png")
+            plt.savefig(frame_path, facecolor=fig.get_facecolor())
+            plt.close(fig)
+
+        if not os.path.exists(srt_path) or os.path.getsize(srt_path) == 0:
+            fallback_lines = build_fallback_srt_lines("", total_dur)
+            with open(srt_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(fallback_lines))
+
+        safe_srt = srt_path.replace("\\", "/")
+        input_pattern = os.path.join(frames_dir, "frame_%04d.png").replace("\\", "/")
+
+        subprocess.run([
+            "ffmpeg", "-y",
+            "-framerate", str(fps), "-i", input_pattern,
+            "-i", voice_mp3,
+            "-vf", f"subtitles={safe_srt}:force_style='{SUBTITLE_STYLE}'",
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "128k",
+            "-shortest", out_mp4
+        ], check=True)
+    finally:
+        shutil.rmtree(frames_dir, ignore_errors=True)
 
 
 def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_mp4):
@@ -358,71 +435,27 @@ def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_
         shutil.rmtree(frames_dir, ignore_errors=True)
 
 
-def render_final(clips, voice_mp3, srt_path, out_mp4):
-    total_dur = get_duration(voice_mp3)
-    seg_dur = total_dur / len(clips)
-    norm_paths = []
-
-    for idx, clip in enumerate(clips):
-        norm = f"{out_mp4}_seg_{idx}.mp4"
-        subprocess.run([
-            "ffmpeg", "-y", "-stream_loop", "-1", "-i", clip,
-            "-t", f"{seg_dur:.2f}",
-            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1",
-            "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-            norm
-        ], check=True)
-        norm_paths.append(norm)
-
-    concat_list = f"{out_mp4}_concat.txt"
-    with open(concat_list, "w", encoding="utf-8") as f:
-        for p in norm_paths:
-            f.write(f"file '{os.path.abspath(p)}'\n")
-
-    merged_video = f"{out_mp4}_merged.mp4"
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list,
-        "-c", "copy", merged_video
-    ], check=True)
-
-    if not os.path.exists(srt_path) or os.path.getsize(srt_path) == 0:
-        fallback_lines = build_fallback_srt_lines("", total_dur)
-        with open(srt_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(fallback_lines))
-
-    safe_srt = srt_path.replace("\\", "/")
-    subprocess.run([
-        "ffmpeg", "-y", "-i", merged_video, "-i", voice_mp3,
-        "-vf", f"subtitles={safe_srt}:force_style='{SUBTITLE_STYLE}'",
-        "-map", "0:v:0", "-map", "1:a:0",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-        "-c:a", "aac", "-b:a", "128k",
-        "-shortest", out_mp4
-    ], check=True)
-
-
 def main():
     slot = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     history = load_history()
     data = build_script(slot, history)
-    _, cfg = get_niche_for_slot(slot)
 
     voice_mp3 = f"voice_{slot}.mp3"
     srt_path = f"subs_{slot}.srt"
     final_mp4 = f"short_{slot}.mp4"
     meta_path = f"meta_{slot}.json"
-    bg_path = f"bg_{slot}.jpg"
+    bg_path = f"bg_{slot}.png"
 
     asyncio.run(synth_voice_and_srt(data["narration"], data["voice"], voice_mp3, srt_path))
 
     if data["niche"] == "math_animation":
-        fetched_bg = fetch_backdrop_image(data["queries"], cfg["fallback_queries"], bg_path)
+        bg_prompt = str(data.get("scene_prompt") or "dark chalkboard geometry and mathematics grid")
+        fetched_bg = generate_scene_image(bg_prompt, slot, bg_path)
         render_pan_zoom_diagram_short(data, fetched_bg, voice_mp3, srt_path, final_mp4)
         if fetched_bg and os.path.exists(fetched_bg):
             os.remove(fetched_bg)
     else:
-        clips = fetch_clips(data["queries"], cfg["fallback_queries"], f"s{slot}")
-        render_final(clips, voice_mp3, srt_path, final_mp4)
+        render_story_pan_zoom(data.get("scenes"), voice_mp3, srt_path, final_mp4)
 
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump({
