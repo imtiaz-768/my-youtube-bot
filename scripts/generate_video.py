@@ -17,13 +17,18 @@ HISTORY_FILE = "history.json"
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 PIXABAY_API_KEY = os.environ["PIXABAY_API_KEY"]
 
+SUBTITLE_STYLE = (
+    "FontName=DejaVu Sans,FontSize=15,PrimaryColour=&H00FFFFFF,"
+    "OutlineColour=&H00000000,BorderStyle=3,Outline=2,Alignment=2,MarginV=160"
+)
+
 NICHES = {
-    "mystery_space": {
+    "islamic_stories": {
         "voice": "en-US-ChristopherNeural",
         "is_kids": False,
-        "topic_hint": "Dark History, Unsolved Mysteries, or Space Scale",
-        "style_rule": "Punchy hook in the first sentence. No intro filler. Keep it non-graphic.",
-        "fallback_queries": ["space stars", "foggy forest", "ancient ruins"],
+        "topic_hint": "Authentic, uplifting Islamic stories, Hadith lessons, or moral stories from history (e.g., patience, sincerity, gratitude, trust in Allah, helping others)",
+        "style_rule": "Start immediately with the story hook. Keep narration respectful, vivid, and easy to follow, ending with a clear life lesson. Avoid graphic content.",
+        "fallback_queries": ["dark cave", "storm clouds", "desert landscape"],
     },
     "math_animation": {
         "voice": "en-US-ChristopherNeural",
@@ -49,7 +54,7 @@ def save_history(history):
 
 
 def get_niche_for_slot(slot):
-    key = "mystery_space" if slot % 2 == 0 else "math_animation"
+    key = "islamic_stories" if slot % 2 == 0 else "math_animation"
     return key, NICHES[key]
 
 
@@ -77,15 +82,15 @@ Return ONLY valid JSON with keys:
 """
     else:
         prompt = f"""
-Write a 25-35 second YouTube Short script about: {cfg["topic_hint"]}.
+Write a 35-50 second narrative YouTube Short script about: {cfg["topic_hint"]}.
 Style: {cfg["style_rule"]}
 Do NOT repeat these titles: {used_titles[-75:]}.
 
 Return ONLY valid JSON with keys:
-- "title": catchy Short title under 70 chars (include #Shorts)
-- "description": two short sentences + 3 hashtags
-- "narration": spoken text (~65-85 words, clear sentences)
-- "queries": list of 3 short 1-2 word video search keywords
+- "title": compelling story title under 70 chars (include #Shorts)
+- "description": two short sentences summarizing the story and moral + 3 hashtags
+- "narration": spoken story (~95-130 words) with a strong opening scene, rising tension, turning point, and closing takeaway
+- "queries": list of 3 short 1-2 word visual video search keywords matching the story scenes
 """
 
     res = client.models.generate_content(
@@ -269,7 +274,6 @@ def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_
             fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
             fig.patch.set_facecolor("#0b1320")
 
-            # Pan & zoom background layer (similar to slow camera push/pan over a wide image)
             ax_bg = fig.add_axes([0.0, 0.0, 1.0, 1.0])
             ax_bg.set_axis_off()
             if bg_img is not None:
@@ -282,13 +286,11 @@ def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_
                 x0 = int(np.clip((w_img - crop_w) * pan_x, 0, max(w_img - crop_w, 0)))
                 y0 = int(np.clip((h_img - crop_h) * pan_y, 0, max(h_img - crop_h, 0)))
                 ax_bg.imshow(bg_img[y0:y0 + crop_h, x0:x0 + crop_w], aspect="auto")
-                # Dark scrim so text and diagram pop clearly
                 rect = plt.Rectangle((0, 0), 1, 1, transform=ax_bg.transAxes, facecolor="#09111e", alpha=0.72)
                 ax_bg.add_patch(rect)
             else:
                 ax_bg.set_facecolor("#0b1320")
 
-            # Header card
             fig.text(
                 0.5, 0.86, f"{beat_idx + 1}/{beat_count}  •  {heading}",
                 color="#ffffff", fontsize=26, fontweight="bold", ha="center", va="center"
@@ -298,8 +300,7 @@ def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_
                 color="#ffd43b", fontsize=24, fontweight="bold", ha="center", va="center"
             )
 
-            # Central animated math/science plot
-            ax = fig.add_axes([0.13, 0.30, 0.74, 0.42])
+            ax = fig.add_axes([0.13, 0.32, 0.74, 0.40])
             ax.set_facecolor("#101d30")
             ax.set_xlim(-6, 6)
             ax.set_ylim(-6, 6)
@@ -327,7 +328,7 @@ def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_
                 ax.scatter([np.clip(h, -5.5, 5.5)], [-2.0], color="#f87171", s=130, zorder=5)
 
             fig.text(
-                0.5, 0.25, f"value = {val:.2f}",
+                0.5, 0.27, f"value = {val:.2f}",
                 color="#7dd3fc", fontsize=22, fontweight="bold", ha="center", va="center"
             )
 
@@ -341,14 +342,13 @@ def render_pan_zoom_diagram_short(data, bg_image_path, voice_mp3, srt_path, out_
                 f.write("\n".join(fallback_lines))
 
         safe_srt = srt_path.replace("\\", "/")
-        style = "FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=3,Outline=2,Alignment=10,MarginV=110"
         input_pattern = os.path.join(frames_dir, "frame_%04d.png").replace("\\", "/")
 
         subprocess.run([
             "ffmpeg", "-y",
             "-framerate", str(fps), "-i", input_pattern,
             "-i", voice_mp3,
-            "-vf", f"subtitles={safe_srt}:force_style='{style}'",
+            "-vf", f"subtitles={safe_srt}:force_style='{SUBTITLE_STYLE}'",
             "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "libx264", "-preset", "fast", "-crf", "23",
             "-c:a", "aac", "-b:a", "128k",
@@ -391,10 +391,9 @@ def render_final(clips, voice_mp3, srt_path, out_mp4):
             f.write("\n".join(fallback_lines))
 
     safe_srt = srt_path.replace("\\", "/")
-    style = "FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=3,Outline=2,Alignment=10,MarginV=120"
     subprocess.run([
         "ffmpeg", "-y", "-i", merged_video, "-i", voice_mp3,
-        "-vf", f"subtitles={safe_srt}:force_style='{style}'",
+        "-vf", f"subtitles={safe_srt}:force_style='{SUBTITLE_STYLE}'",
         "-map", "0:v:0", "-map", "1:a:0",
         "-c:v", "libx264", "-preset", "fast", "-crf", "23",
         "-c:a", "aac", "-b:a", "128k",
