@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -10,11 +11,15 @@ from matplotlib.patches import Circle, Ellipse, FancyBboxPatch, Polygon, Wedge
 import matplotlib.pyplot as plt
 import numpy as np
 from google import genai
+import requests
 
 matplotlib.use("Agg")
 
 HISTORY_FILE = "history.json"
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+CLOUDFLARE_API_TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 
 BG_SOUND_CANDIDATES = [
     "assets/islamic_bg.mp3",
@@ -147,15 +152,14 @@ def build_script(slot, used_titles):
 Create a 30-42 second visual math cartoon Short script about: {cfg["topic_hint"]}.
 Style: {cfg["style_rule"]}
 Avoid repeating recent titles: {used_titles[-75:]}.
-Choose a distinct visual personality for THIS specific video so it doesn't look like previous ones.
 
 Return ONLY valid JSON with keys:
 - "title": catchy Short title under 70 chars (include #Shorts)
 - "description": two short sentences + 3 hashtags
 - "narration": spoken text (~80-110 words, broken into 4-5 lively beats)
 - "palette": one of {palette_names}
-- "format": one of "spotlight", "split_stage", "floating_card"
 - "char_archetype": one of "scholar", "explorer", "artist", "merchant"
+- "bg_prompt": vibrant 2D cartoon science/geometry studio background prompt (max 14 words, no text)
 - "beats": list of 4 to 5 objects, each with:
   - "heading": short punchy label (max 4 words)
   - "formula": short plain formula (max 26 chars)
@@ -170,19 +174,19 @@ Return ONLY valid JSON with keys:
 Write a 35-50 second animated cartoon story YouTube Short script about: {cfg["topic_hint"]}.
 Style: {cfg["style_rule"]}
 Avoid repeating recent titles: {used_titles[-75:]}.
-Make THIS story, its characters, setting, prop, format, color palette, and VFX unique to the plot.
+Make THIS story, its characters, setting, prop, color palette, and VFX unique to the plot.
 
 Return ONLY valid JSON with keys:
 - "title": compelling story title under 70 chars (include #Shorts)
 - "description": two short sentences summarizing the story and moral + 3 hashtags
 - "narration": spoken story (~95-130 words) with an immediate hook, rising tension, turning point, and clear moral lesson
 - "palette": one of {palette_names}
-- "format": one of "spotlight", "split_stage", "floating_card"
 - "char_archetype": one of "scholar", "explorer", "artist", "merchant"
 - "prop_type": one of "lantern", "scroll", "boulder", "compass", "coins"
 - "beats": list of 4 to 5 objects, each with:
   - "tag": short beat badge (max 3 words)
   - "caption": short on-screen beat line (max 6 words)
+  - "scene_prompt": vivid 2D cartoon illustration prompt matching this story beat (max 16 words, expressive characters, vibrant colors, no text in image)
   - "mood": one of "excited", "shocked", "thinking", "cheering"
   - "vfx": one of "sparks", "shockwave", "rays", "confetti", "ripples"
 """
@@ -199,6 +203,66 @@ Return ONLY valid JSON with keys:
     if data.get("palette") not in PALETTES:
         data["palette"] = palette_names[(slot + len(used_titles)) % len(palette_names)]
     return data
+
+
+def generate_ai_cartoon_image(prompt_text, out_path):
+    full_prompt = (
+        "Vibrant 2D animated cartoon illustration, expressive Pixar and classic anime inspired lighting, "
+        "clean line art, rich jewel colors, vertical composition, no text, no letters, no watermarks: "
+        f"{prompt_text}"
+    )
+
+    # 1) Try Cloudflare Workers AI (Free daily Neurons quota)
+    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
+        cf_url = (
+            f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}"
+            "/ai/run/@cf/black-forest-labs/flux-1-schnell"
+        )
+        headers = {
+            "Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}",
+            "Content-Type": "application/json",
+        }
+        try:
+            resp = requests.post(
+                cf_url,
+                headers=headers,
+                json={"prompt": full_prompt, "steps": 4},
+                timeout=60,
+            )
+            if resp.status_code == 200:
+                ctype = resp.headers.get("Content-Type", "")
+                if "application/json" in ctype:
+                    b64_img = resp.json().get("result", {}).get("image")
+                    if b64_img:
+                        with open(out_path, "wb") as f:
+                            f.write(base64.b64decode(b64_img))
+                        return out_path
+                elif resp.content and len(resp.content) > 1000:
+                    with open(out_path, "wb") as f:
+                        f.write(resp.content)
+                    return out_path
+        except Exception as exc:
+            print(f"Cloudflare image skipped: {exc}")
+
+    # 2) Try Hugging Face Inference API (Free monthly credits)
+    if HF_TOKEN:
+        hf_url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
+        headers = {"Authorization": f"Bearer {HF_TOKEN}"}
+        try:
+            resp = requests.post(
+                hf_url,
+                headers=headers,
+                json={"inputs": full_prompt},
+                timeout=60,
+            )
+            if resp.status_code == 200 and resp.content and len(resp.content) > 1000:
+                with open(out_path, "wb") as f:
+                    f.write(resp.content)
+                return out_path
+        except Exception as exc:
+            print(f"Hugging Face image skipped: {exc}")
+
+    return None
 
 
 def fmt_srt_time(seconds):
@@ -285,14 +349,12 @@ def build_mixed_audio(voice_mp3, total_dur, out_audio_mp3):
     return out_audio_mp3
 
 
-def draw_elegant_bg(ax, t_global, beat_idx, pal, layout_fmt):
+def draw_elegant_bg(ax, t_global, beat_idx, pal):
     ax.set_xlim(-10, 10)
     ax.set_ylim(-18, 18)
 
-    # Rich gradient-like layered bands
-    layers = 7
-    for k in range(layers):
-        frac = k / max(layers - 1, 1)
+    for k in range(7):
+        frac = k / 6.0
         y_pos = -18.0 + frac * 34.0 + 0.9 * np.sin(t_global * 1.6 + k)
         band = FancyBboxPatch(
             (-10.5, y_pos),
@@ -306,26 +368,14 @@ def draw_elegant_bg(ax, t_global, beat_idx, pal, layout_fmt):
         )
         ax.add_patch(band)
 
-    if layout_fmt == "spotlight":
-        # Glowing radial halo behind the action
-        for r_scale, alpha in [(7.5, 0.08), (5.0, 0.14), (2.8, 0.22)]:
-            halo = Circle((0, -1.5), radius=r_scale + 0.35 * np.sin(t_global * 4.0), facecolor=pal["accent"], edgecolor="none", alpha=alpha, zorder=1)
-            ax.add_patch(halo)
-    elif layout_fmt == "split_stage":
-        divider = FancyBboxPatch((-9.2, -1.2), 18.4, 0.35, boxstyle="round,pad=0.05", facecolor=pal["accent"], edgecolor="none", alpha=0.65, zorder=2)
-        ax.add_patch(divider)
-    else:
-        # Decorative geometric diamond/ring frame
-        ang = t_global * 0.35 + beat_idx * 0.4
-        pts = [
-            (7.5 * np.cos(ang + k * np.pi / 2), -1.0 + 7.5 * np.sin(ang + k * np.pi / 2))
-            for k in range(4)
-        ]
-        diamond = Polygon(pts, closed=True, fill=False, edgecolor=pal["primary"], lw=2.2, alpha=0.32, zorder=1)
-        ax.add_patch(diamond)
+    for r_scale, alpha in [(7.5, 0.08), (5.0, 0.14), (2.8, 0.22)]:
+        halo = Circle((0, -1.5), radius=r_scale + 0.35 * np.sin(t_global * 4.0), facecolor=pal["accent"], edgecolor="none", alpha=alpha, zorder=1)
+        ax.add_patch(halo)
 
 
 def draw_vfx_layer(ax, local_t, beat_idx, vfx_type, pal):
+    ax.set_xlim(-10, 10)
+    ax.set_ylim(-18, 18)
     rng = np.random.default_rng(beat_idx * 131 + 19)
     burst_t = min(local_t * 2.4, 1.0)
 
@@ -365,55 +415,15 @@ def draw_vfx_layer(ax, local_t, beat_idx, vfx_type, pal):
             ax.scatter([np.cos(ang) * dist], [1.5 + np.sin(ang) * dist], s=95 * fade + 15, color=pal["accent"] if idx % 2 == 0 else pal["primary"], alpha=fade, zorder=7)
 
 
-def draw_story_prop(ax, px, py, prop_type, t_anim, pal):
-    prop_type = str(prop_type).lower()
-    bob = 0.25 * np.sin(t_anim * 5.0)
-
-    if prop_type == "lantern":
-        glow = Circle((px, py + bob), radius=1.45, facecolor=pal["accent"], alpha=0.22, zorder=4)
-        body = FancyBboxPatch((px - 0.55, py - 0.6 + bob), 1.1, 1.25, boxstyle="round,pad=0.12", facecolor=pal["accent"], edgecolor="#0f172a", lw=2.2, zorder=6)
-        top = Polygon([(px - 0.75, py + 0.7 + bob), (px, py + 1.25 + bob), (px + 0.75, py + 0.7 + bob)], closed=True, facecolor=pal["primary"], edgecolor="#0f172a", lw=2.0, zorder=6)
-        ax.add_patch(glow)
-        ax.add_patch(body)
-        ax.add_patch(top)
-    elif prop_type == "scroll":
-        paper = FancyBboxPatch((px - 0.9, py - 0.55 + bob), 1.8, 1.1, boxstyle="round,pad=0.08", facecolor="#fef3c7", edgecolor="#78350f", lw=2.2, zorder=6)
-        ax.add_patch(paper)
-        ax.plot([px - 0.55, px + 0.55], [py + 0.15 + bob, py + 0.15 + bob], color="#92400e", lw=2.0, zorder=7)
-        ax.plot([px - 0.55, px + 0.35], [py - 0.18 + bob, py - 0.18 + bob], color="#92400e", lw=2.0, zorder=7)
-    elif prop_type == "compass":
-        ring = Circle((px, py + bob), radius=0.95, facecolor="#f8fafc", edgecolor=pal["accent"], lw=3.0, zorder=6)
-        needle = Polygon([(px, py + 0.75 + bob), (px + 0.22, py + bob), (px, py - 0.75 + bob), (px - 0.22, py + bob)], closed=True, facecolor="#ef4444", edgecolor="#0f172a", lw=1.5, zorder=7)
-        ax.add_patch(ring)
-        ax.add_patch(needle)
-    elif prop_type == "coins":
-        for dx, dy in [(-0.45, -0.1), (0.45, -0.15), (0.0, 0.35)]:
-            c = Circle((px + dx, py + dy + bob), radius=0.45, facecolor="#facc15", edgecolor="#92400e", lw=2.0, zorder=6)
-            ax.add_patch(c)
-    else:
-        # Boulder / stone obstacle
-        stone = Polygon(
-            [(px - 1.1, py - 0.8 + bob), (px - 0.7, py + 0.85 + bob), (px + 0.65, py + 0.95 + bob), (px + 1.15, py - 0.75 + bob)],
-            closed=True,
-            facecolor="#64748b",
-            edgecolor="#0f172a",
-            lw=2.5,
-            zorder=6,
-        )
-        ax.add_patch(stone)
-
-
 def draw_styled_character(ax, cx, cy, scale, t_anim, archetype, mood, pal, facing=1):
-    archetype = str(archetype).lower()
-    mood = str(mood).lower()
-
     outfit_map = {
         "scholar": ("#0ea5e9", "#fef3c7", "turban"),
         "explorer": ("#16a34a", "#fde68a", "hood"),
         "artist": ("#e11d48", "#fed7aa", "beret"),
         "merchant": ("#d97706", "#fef08a", "cap"),
     }
-    robe_col, skin_col, headwear = outfit_map.get(archetype, ("#10b981", "#fde68a", "turban"))
+    robe_col, skin_col, headwear = outfit_map.get(str(archetype).lower(), ("#10b981", "#fde68a", "turban"))
+    mood = str(mood).lower()
 
     bounce = abs(np.sin(t_anim * 6.5)) * 0.42 * scale
     if mood == "shocked":
@@ -428,7 +438,6 @@ def draw_styled_character(ax, cx, cy, scale, t_anim, archetype, mood, pal, facin
         shoe = Ellipse((lx + 0.22 * scale * s_dir, foot_y - 0.1 * scale), 0.85 * scale, 0.42 * scale, facecolor="#0f172a", edgecolor=pal["accent"], lw=1.4, zorder=6)
         ax.add_patch(shoe)
 
-    # Tunic / robe
     body = FancyBboxPatch(
         (cx - 1.15 * scale, cy - 1.35 * scale + bounce),
         2.3 * scale,
@@ -441,7 +450,6 @@ def draw_styled_character(ax, cx, cy, scale, t_anim, archetype, mood, pal, facin
     )
     ax.add_patch(body)
 
-    # Sash / belt accent
     sash = FancyBboxPatch(
         (cx - 1.1 * scale, cy - 0.55 * scale + bounce),
         2.2 * scale,
@@ -459,29 +467,21 @@ def draw_styled_character(ax, cx, cy, scale, t_anim, archetype, mood, pal, facin
     ax.plot([cx - 1.1 * scale, cx - 1.75 * scale], [cy - 0.25 * scale + bounce, arm_top_y], color=skin_col, lw=5.5 * scale, solid_capstyle="round", zorder=5)
     ax.plot([cx + 1.1 * scale, cx + 1.75 * scale], [cy - 0.25 * scale + bounce, arm_top_y - arm_wave * 0.25], color=skin_col, lw=5.5 * scale, solid_capstyle="round", zorder=5)
 
-    # Head
     squash = 1.0 + 0.07 * np.sin(t_anim * 9.5)
     head_y = cy + 1.35 * scale + bounce
     head = Ellipse((cx, head_y), 2.1 * scale * squash, 2.0 * scale / squash, facecolor=skin_col, edgecolor="#0f172a", lw=2.6, zorder=6)
     ax.add_patch(head)
 
-    # Distinct headwear per archetype
     if headwear == "turban":
-        turban = Ellipse((cx, head_y + 0.85 * scale), 2.35 * scale, 1.05 * scale, facecolor="#ffffff", edgecolor="#0f172a", lw=2.2, zorder=7)
-        jewel = Circle((cx + 0.25 * scale * facing, head_y + 0.85 * scale), radius=0.22 * scale, facecolor=pal["accent"], edgecolor="#0f172a", lw=1.4, zorder=8)
-        ax.add_patch(turban)
-        ax.add_patch(jewel)
+        ax.add_patch(Ellipse((cx, head_y + 0.85 * scale), 2.35 * scale, 1.05 * scale, facecolor="#ffffff", edgecolor="#0f172a", lw=2.2, zorder=7))
+        ax.add_patch(Circle((cx + 0.25 * scale * facing, head_y + 0.85 * scale), radius=0.22 * scale, facecolor=pal["accent"], edgecolor="#0f172a", lw=1.4, zorder=8))
     elif headwear == "beret":
-        beret = Ellipse((cx + 0.1 * scale * facing, head_y + 0.82 * scale), 2.4 * scale, 0.85 * scale, facecolor=pal["secondary"], edgecolor="#0f172a", lw=2.2, zorder=7)
-        ax.add_patch(beret)
+        ax.add_patch(Ellipse((cx + 0.1 * scale * facing, head_y + 0.82 * scale), 2.4 * scale, 0.85 * scale, facecolor=pal["secondary"], edgecolor="#0f172a", lw=2.2, zorder=7))
     elif headwear == "cap":
-        cap = Wedge((cx, head_y + 0.25 * scale), 1.15 * scale, 15, 165, facecolor="#1e293b", edgecolor="#0f172a", lw=2.2, zorder=7)
-        ax.add_patch(cap)
+        ax.add_patch(Wedge((cx, head_y + 0.25 * scale), 1.15 * scale, 15, 165, facecolor="#1e293b", edgecolor="#0f172a", lw=2.2, zorder=7))
     else:
-        hood = Wedge((cx, head_y + 0.1 * scale), 1.25 * scale, 0, 180, facecolor=robe_col, edgecolor="#0f172a", lw=2.2, zorder=7)
-        ax.add_patch(hood)
+        ax.add_patch(Wedge((cx, head_y + 0.1 * scale), 1.25 * scale, 0, 180, facecolor=robe_col, edgecolor="#0f172a", lw=2.2, zorder=7))
 
-    # Eyes & brows
     blink = (int(t_anim * 3.0) % 10 == 0) and (mood != "shocked")
     eye_r = 0.32 * scale if mood == "shocked" else 0.23 * scale
     for side in (-1, 1):
@@ -497,7 +497,6 @@ def draw_styled_character(ax, cx, cy, scale, t_anim, archetype, mood, pal, facin
         tilt = side * (-0.12 if mood == "thinking" else 0.14) * scale
         ax.plot([ex - 0.24 * scale, ex + 0.24 * scale], [brow_y - tilt, brow_y + tilt], color="#0f172a", lw=2.8, solid_capstyle="round", zorder=8)
 
-    # Mouth
     mx = cx + 0.08 * scale * facing
     my = head_y - 0.44 * scale
     if mood == "shocked":
@@ -508,10 +507,9 @@ def draw_styled_character(ax, cx, cy, scale, t_anim, archetype, mood, pal, facin
         ax.add_patch(Wedge((mx, my + 0.08 * scale), 0.44 * scale, 195, 345, facecolor="#ef4444", edgecolor="#0f172a", lw=2.0, zorder=8))
 
 
-def draw_motion_header(fig, title_text, subtitle_text, pop_t, pal, layout_fmt):
+def draw_motion_header(fig, title_text, subtitle_text, pop_t, pal):
     s_anim = ease_out_back(min(pop_t * 2.2, 1.0))
-    y_pos = 0.78 if layout_fmt != "floating_card" else 0.79
-    ax_h = fig.add_axes([0.07, y_pos, 0.86, 0.12])
+    ax_h = fig.add_axes([0.07, 0.78, 0.86, 0.12])
     ax_h.set_axis_off()
     ax_h.set_xlim(0, 10)
     ax_h.set_ylim(0, 3)
@@ -539,17 +537,30 @@ def render_cartoon_story_short(data, voice_mp3, srt_path, out_mp4):
     mixed_audio_path = f"{out_mp4}_mixed.m4a"
 
     pal = PALETTES.get(str(data.get("palette", "")), PALETTES["royal_emerald"])
-    layout_fmt = str(data.get("format", "spotlight")).lower()
     archetype = str(data.get("char_archetype", "scholar")).lower()
-    prop_type = str(data.get("prop_type", "lantern")).lower()
 
     beats = data.get("beats") if isinstance(data.get("beats"), list) and data.get("beats") else [
-        {"tag": "BEGINNING", "caption": "A journey starts with sincerity", "mood": "excited", "vfx": "rays"},
-        {"tag": "THE TEST", "caption": "Unexpected hardship blocks the path", "mood": "shocked", "vfx": "shockwave"},
-        {"tag": "TURNING POINT", "caption": "Trusting Allah with pure intention", "mood": "thinking", "vfx": "sparks"},
-        {"tag": "THE LESSON", "caption": "Sincere deeds light the way", "mood": "cheering", "vfx": "confetti"},
+        {"tag": "BEGINNING", "caption": "A journey starts with sincerity", "scene_prompt": "Cartoon traveler walking along a glowing desert path under twilight stars", "mood": "excited", "vfx": "rays"},
+        {"tag": "THE TEST", "caption": "Unexpected hardship blocks the path", "scene_prompt": "Cartoon friends facing a giant boulder blocking a mountain cave in a storm", "mood": "shocked", "vfx": "shockwave"},
+        {"tag": "TURNING POINT", "caption": "Trusting Allah with pure intention", "scene_prompt": "Cartoon character praying earnestly in a dim cave as golden light peeks through", "mood": "thinking", "vfx": "sparks"},
+        {"tag": "THE LESSON", "caption": "Sincere deeds light the way", "scene_prompt": "Cartoon travelers walking happily out into a bright golden sunrise valley", "mood": "cheering", "vfx": "confetti"},
     ]
     beat_count = len(beats)
+
+    # Pre-generate AI cartoon images for each beat (uses Cloudflare or Hugging Face if configured)
+    beat_images = []
+    for idx, b in enumerate(beats):
+        prompt_str = str(b.get("scene_prompt") or b.get("caption") or "Vibrant Islamic moral cartoon scene")
+        img_path = f"{out_mp4}_ai_beat_{idx}.png"
+        created = generate_ai_cartoon_image(prompt_str, img_path)
+        loaded_img = None
+        if created and os.path.exists(created):
+            try:
+                loaded_img = plt.imread(created)
+            except Exception:
+                loaded_img = None
+            os.remove(created)
+        beat_images.append(loaded_img)
 
     try:
         for i in range(num_frames):
@@ -579,17 +590,33 @@ def render_cartoon_story_short(data, voice_mp3, srt_path, out_mp4):
                 sp.set_edgecolor(pal["primary"])
                 sp.set_linewidth(2.5)
 
-            draw_elegant_bg(ax, t_global, beat_idx, pal, layout_fmt)
-            draw_vfx_layer(ax, local_t, beat_idx, vfx, pal)
+            ai_img = beat_images[beat_idx] if beat_idx < len(beat_images) else None
+            if ai_img is not None:
+                # Smooth Ken Burns zoom & pan over the AI-generated cartoon artwork
+                h_img, w_img = ai_img.shape[0], ai_img.shape[1]
+                zoom = 1.06 + 0.18 * local_t
+                crop_w = max(int(w_img / zoom), 10)
+                crop_h = max(int(h_img / zoom), 10)
+                pan_x = 0.5 + 0.16 * np.sin(np.pi * local_t) * (1 if beat_idx % 2 == 0 else -1)
+                pan_y = 0.5 + 0.10 * np.cos(np.pi * local_t)
+                x0 = int(np.clip((w_img - crop_w) * pan_x, 0, max(w_img - crop_w, 0)))
+                y0 = int(np.clip((h_img - crop_h) * pan_y, 0, max(h_img - crop_h, 0)))
+                ax.imshow(ai_img[y0:y0 + crop_h, x0:x0 + crop_w], aspect="auto", zorder=1)
 
-            floor = FancyBboxPatch((-9.6, -16.2), 19.2, 3.6, boxstyle="round,pad=0.2", facecolor=pal["panel"], edgecolor=pal["primary"], lw=2.0, zorder=3)
-            ax.add_patch(floor)
+                # Overlay VFX + small reactive cartoon mascot in corner
+                ax_vfx = fig.add_axes([0.04 + jx, 0.16 + jy, 0.92, 0.58], frameon=False)
+                ax_vfx.set_axis_off()
+                draw_vfx_layer(ax_vfx, local_t, beat_idx, vfx, pal)
+                draw_styled_character(ax_vfx, 6.8, -11.8, scale=0.95, t_anim=t_global, archetype=archetype, mood=mood, pal=pal, facing=-1)
+            else:
+                draw_elegant_bg(ax, t_global, beat_idx, pal)
+                draw_vfx_layer(ax, local_t, beat_idx, vfx, pal)
+                floor = FancyBboxPatch((-9.6, -16.2), 19.2, 3.6, boxstyle="round,pad=0.2", facecolor=pal["panel"], edgecolor=pal["primary"], lw=2.0, zorder=3)
+                ax.add_patch(floor)
+                move_x = -1.6 + 2.2 * np.sin(local_t * np.pi)
+                draw_styled_character(ax, move_x, -8.3, scale=1.55, t_anim=t_global, archetype=archetype, mood=mood, pal=pal, facing=1)
 
-            move_x = -2.4 + 2.2 * np.sin(local_t * np.pi)
-            draw_styled_character(ax, move_x, -8.3, scale=1.55, t_anim=t_global, archetype=archetype, mood=mood, pal=pal, facing=1)
-            draw_story_prop(ax, 3.6, -9.4, prop_type, t_global, pal)
-
-            draw_motion_header(fig, f"{beat_idx + 1}/{beat_count} • {tag}", caption, local_t, pal, layout_fmt)
+            draw_motion_header(fig, f"{beat_idx + 1}/{beat_count} • {tag}", caption, local_t, pal)
 
             frame_path = os.path.join(frames_dir, f"frame_{i:04d}.png")
             plt.savefig(frame_path, facecolor=fig.get_facecolor())
@@ -629,8 +656,18 @@ def render_math_cartoon_short(data, voice_mp3, srt_path, out_mp4):
     mixed_audio_path = f"{out_mp4}_mixed.m4a"
 
     pal = PALETTES.get(str(data.get("palette", "")), PALETTES["midnight_gold"])
-    layout_fmt = str(data.get("format", "split_stage")).lower()
     archetype = str(data.get("char_archetype", "scholar")).lower()
+
+    bg_prompt = str(data.get("bg_prompt") or "Vibrant 2D cartoon math observatory with glowing geometric constellations")
+    bg_file = f"{out_mp4}_ai_math_bg.png"
+    created_bg = generate_ai_cartoon_image(bg_prompt, bg_file)
+    ai_bg_img = None
+    if created_bg and os.path.exists(created_bg):
+        try:
+            ai_bg_img = plt.imread(created_bg)
+        except Exception:
+            ai_bg_img = None
+        os.remove(created_bg)
 
     beats = data.get("beats") if isinstance(data.get("beats"), list) and data.get("beats") else [
         {"heading": "Curve Intuition", "formula": "y = a(x - h)^2 + k", "shape": "parabola", "mood": "excited", "vfx": "sparks", "start_val": 0.5, "end_val": 2.8},
@@ -677,11 +714,24 @@ def render_math_cartoon_short(data, voice_mp3, srt_path, out_mp4):
                 sp.set_edgecolor(pal["primary"])
                 sp.set_linewidth(2.5)
 
-            draw_elegant_bg(ax_bg, t_global, beat_idx, pal, layout_fmt)
-            draw_vfx_layer(ax_bg, local_t, beat_idx, vfx, pal)
-            draw_styled_character(ax_bg, 6.8, -11.6, scale=1.02, t_anim=t_global, archetype=archetype, mood=mood, pal=pal, facing=-1)
+            if ai_bg_img is not None:
+                h_img, w_img = ai_bg_img.shape[0], ai_bg_img.shape[1]
+                zoom = 1.08 + 0.14 * np.sin(2 * np.pi * t_norm)
+                crop_w = max(int(w_img / zoom), 10)
+                crop_h = max(int(h_img / zoom), 10)
+                x0 = int((w_img - crop_w) * 0.5)
+                y0 = int((h_img - crop_h) * 0.5)
+                ax_bg.imshow(ai_bg_img[y0:y0 + crop_h, x0:x0 + crop_w], aspect="auto", zorder=1)
+                ax_bg.add_patch(FancyBboxPatch((0, 0), w_img, h_img, facecolor=pal["bg_bot"], alpha=0.45, zorder=2))
+            else:
+                draw_elegant_bg(ax_bg, t_global, beat_idx, pal)
 
-            draw_motion_header(fig, f"{beat_idx + 1}/{beat_count} • {heading}", formula, local_t, pal, layout_fmt)
+            ax_ov = fig.add_axes([0.04, 0.16, 0.92, 0.58], frameon=False)
+            ax_ov.set_axis_off()
+            draw_vfx_layer(ax_ov, local_t, beat_idx, vfx, pal)
+            draw_styled_character(ax_ov, 6.8, -11.6, scale=1.02, t_anim=t_global, archetype=archetype, mood=mood, pal=pal, facing=-1)
+
+            draw_motion_header(fig, f"{beat_idx + 1}/{beat_count} • {heading}", formula, local_t, pal)
 
             ax = fig.add_axes([0.13, 0.34, 0.65, 0.35])
             ax.set_facecolor(pal["bg_bot"])
