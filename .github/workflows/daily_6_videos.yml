@@ -2,16 +2,16 @@ name: Daily 6 Shorts Auto-Upload
 
 on:
   schedule:
-    - cron: "0 2 * * *"   # Slot 0 (08:00 Asia/Dhaka) -> Mystery/Space
-    - cron: "0 6 * * *"   # Slot 1 (12:00 Asia/Dhaka) -> Kids
-    - cron: "0 10 * * *"  # Slot 2 (16:00 Asia/Dhaka) -> Mystery/Space
-    - cron: "0 14 * * *"  # Slot 3 (20:00 Asia/Dhaka) -> Kids
-    - cron: "0 18 * * *"  # Slot 4 (00:00 Asia/Dhaka) -> Mystery/Space
-    - cron: "0 22 * * *"  # Slot 5 (04:00 Asia/Dhaka) -> Kids
+    - cron: "0 2 * * *"   # Slot 0 (08:00 Asia/Dhaka) -> Islamic / Moral Stories
+    - cron: "0 6 * * *"   # Slot 1 (12:00 Asia/Dhaka) -> Math Animation
+    - cron: "0 10 * * *"  # Slot 2 (16:00 Asia/Dhaka) -> Islamic / Moral Stories
+    - cron: "0 14 * * *"  # Slot 3 (20:00 Asia/Dhaka) -> Math Animation
+    - cron: "0 18 * * *"  # Slot 4 (00:00 Asia/Dhaka) -> Islamic / Moral Stories
+    - cron: "0 22 * * *"  # Slot 5 (04:00 Asia/Dhaka) -> Math Animation
   workflow_dispatch:
     inputs:
       slot:
-        description: "0..5 (even = Mystery/Space, odd = Kids)"
+        description: "0..5 (even = Islamic/Moral Stories, odd = Math Animation)"
         required: false
         default: "0"
 
@@ -31,9 +31,10 @@ jobs:
           python-version: "3.11"
 
       - name: Install FFmpeg
-        uses: FedericoCarboni/setup-ffmpeg@v3
-        with:
-          ffmpeg-version: release
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version | head -n 1
 
       - name: Install dependencies
         run: pip install -r requirements.txt
@@ -76,4 +77,5 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add history.json
           git commit -m "Record slot ${{ steps.slot.outputs.index }}" || exit 0
+          git pull --rebase origin main || true
           git push
