@@ -5,9 +5,10 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import edge_tts
 import matplotlib
-from matplotlib.patches import Circle, Ellipse, FancyBboxPatch, Polygon, Wedge
+from matplotlib.patches import Circle, Ellipse, FancyBboxPatch, Wedge
 import matplotlib.pyplot as plt
 import numpy as np
 from google import genai
@@ -191,11 +192,34 @@ Return ONLY valid JSON with keys:
   - "vfx": one of "sparks", "shockwave", "rays", "confetti", "ripples"
 """
 
-    res = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config={"response_mime_type": "application/json"},
-    )
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
+    res = None
+    last_err = None
+
+    for model_name in models_to_try:
+        for attempt in range(4):
+            try:
+                res = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
+                )
+                break
+            except Exception as exc:
+                last_err = exc
+                err_str = str(exc)
+                if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str:
+                    wait_sec = 2 * (2 ** attempt)
+                    print(f"{model_name} busy ({exc}), retrying in {wait_sec}s...")
+                    time.sleep(wait_sec)
+                    continue
+                raise
+        if res is not None:
+            break
+
+    if res is None:
+        raise RuntimeError(f"All Gemini models busy after retries: {last_err}")
+
     data = json.loads(res.text)
     data["niche"] = niche_key
     data["voice"] = cfg["voice"]
@@ -212,7 +236,6 @@ def generate_ai_cartoon_image(prompt_text, out_path):
         f"{prompt_text}"
     )
 
-    # 1) Try Cloudflare Workers AI (Free daily Neurons quota)
     if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
         cf_url = (
             f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}"
@@ -244,7 +267,6 @@ def generate_ai_cartoon_image(prompt_text, out_path):
         except Exception as exc:
             print(f"Cloudflare image skipped: {exc}")
 
-    # 2) Try Hugging Face Inference API (Free monthly credits)
     if HF_TOKEN:
         hf_url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
         headers = {"Authorization": f"Bearer {HF_TOKEN}"}
@@ -547,7 +569,6 @@ def render_cartoon_story_short(data, voice_mp3, srt_path, out_mp4):
     ]
     beat_count = len(beats)
 
-    # Pre-generate AI cartoon images for each beat (uses Cloudflare or Hugging Face if configured)
     beat_images = []
     for idx, b in enumerate(beats):
         prompt_str = str(b.get("scene_prompt") or b.get("caption") or "Vibrant Islamic moral cartoon scene")
@@ -592,7 +613,6 @@ def render_cartoon_story_short(data, voice_mp3, srt_path, out_mp4):
 
             ai_img = beat_images[beat_idx] if beat_idx < len(beat_images) else None
             if ai_img is not None:
-                # Smooth Ken Burns zoom & pan over the AI-generated cartoon artwork
                 h_img, w_img = ai_img.shape[0], ai_img.shape[1]
                 zoom = 1.06 + 0.18 * local_t
                 crop_w = max(int(w_img / zoom), 10)
@@ -603,7 +623,6 @@ def render_cartoon_story_short(data, voice_mp3, srt_path, out_mp4):
                 y0 = int(np.clip((h_img - crop_h) * pan_y, 0, max(h_img - crop_h, 0)))
                 ax.imshow(ai_img[y0:y0 + crop_h, x0:x0 + crop_w], aspect="auto", zorder=1)
 
-                # Overlay VFX + small reactive cartoon mascot in corner
                 ax_vfx = fig.add_axes([0.04 + jx, 0.16 + jy, 0.92, 0.58], frameon=False)
                 ax_vfx.set_axis_off()
                 draw_vfx_layer(ax_vfx, local_t, beat_idx, vfx, pal)
